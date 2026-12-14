@@ -126,8 +126,8 @@ def require_login(st):
         expected = st.secrets['app_password']
     except Exception:
         expected = None
-    if not isinstance(expected, str) or not expected.strip() or len(expected) < 16:
-        st.error('管理者設定が必要です。Streamlit Secrets に16文字以上の app_password を登録してください。')
+    if not isinstance(expected, str) or not expected.strip() or len(expected) < 4:
+        st.error('管理者設定が必要です。Streamlit Secrets に4文字以上の app_password を登録してください。')
         st.stop()
         return
 
