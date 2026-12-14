@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """Personal Japanese stock history downloader, browser edition."""
 import re
+import hashlib
+import hmac
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
@@ -90,13 +93,77 @@ def csv_payload(output, failures, now=None):
     return f'Stock_Data_{day}{suffix}.csv', output.to_csv(index=False, na_rep='').encode('utf-8-sig')
 
 
+def password_token(password):
+    return hashlib.sha256(password.encode('utf-8')).hexdigest()
+
+
+def login_attempt(st, expected):
+    state = st.session_state
+    supplied = state.pop('_login_password', '')
+    if time.monotonic() < state.get('_login_locked_until', 0):
+        return
+    if hmac.compare_digest(password_token(supplied), password_token(expected)):
+        state['_auth_token'] = password_token(expected)
+        for key in ('_login_failures', '_login_locked_until', '_login_error'):
+            state.pop(key, None)
+    else:
+        failures = state.get('_login_failures', 0) + 1
+        state['_login_error'] = True
+        if failures >= 5:
+            state['_login_locked_until'] = time.monotonic() + 30
+            failures = 0
+        state['_login_failures'] = failures
+
+
+def logout(st):
+    # Remove login state, downloaded data and widget values for this session.
+    # Bookmarked codes in the URL intentionally remain as in version 1.
+    st.session_state.clear()
+
+
+def require_login(st):
+    try:
+        expected = st.secrets['app_password']
+    except Exception:
+        expected = None
+    if not isinstance(expected, str) or not expected.strip() or len(expected) < 16:
+        st.error('管理者設定が必要です。Streamlit Secrets に16文字以上の app_password を登録してください。')
+        st.stop()
+        return
+
+    token = st.session_state.get('_auth_token', '')
+    if isinstance(token, str) and hmac.compare_digest(token, password_token(expected)):
+        return
+    # A changed password invalidates old authentication and cached results.
+    if '_auth_token' in st.session_state:
+        logout(st)
+
+    st.title('株価時系列データ取得')
+    st.subheader('ログイン')
+    st.caption('利用するにはパスワードを入力してください。')
+    remaining = st.session_state.get('_login_locked_until', 0) - time.monotonic()
+    if remaining > 0:
+        st.warning('連続して認証に失敗しました。30秒後に再度お試しください。')
+    elif st.session_state.get('_login_error'):
+        st.error('パスワードが違います。')
+    with st.form('_login_form', clear_on_submit=True):
+        st.text_input('パスワード', type='password', key='_login_password')
+        st.form_submit_button('ログイン', type='primary', use_container_width=True,
+                              on_click=login_attempt, args=(st, expected))
+    st.stop()
+
+
 def main():
-    import pandas as pd
     import streamlit as st
-    import yfinance as yf
 
     st.set_page_config(page_title='株価時系列データ取得', layout='centered')
+    require_login(st)
+
+    import pandas as pd
+    import yfinance as yf
+
     st.title('株価時系列データ取得')
+    st.button('ログアウト', key='_logout', on_click=logout, args=(st,))
     st.caption('日本株 / 過去1年間 / 日足 / CSV 1ファイル')
     st.subheader('銘柄コード（最大16銘柄）')
     st.write('1欄に1銘柄。空欄可。例：8035、6315、285A')
